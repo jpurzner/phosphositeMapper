@@ -1,0 +1,35 @@
+Package: phosphositeMapper
+Title: Map Phosphosites to Genomic Coordinates and Analyze Isoform-Dependent Motifs
+Version: 0.1.0
+Authors@R: person("James", "Purzner", email = "jpurzner@gmail.com", role = c("aut", "cre"))
+Description: Tools for mapping protein phosphorylation sites to genomic coordinates,
+    validating mappings via sequence alignment, classifying kinase recognition motifs,
+    and analyzing how alternative transcript isoforms affect phosphosite motifs and
+    kinase specificity. Supports mouse (mm10/mm39) and human (hg38) genomes.
+License: MIT + file LICENSE
+Encoding: UTF-8
+Roxygen: list(markdown = TRUE)
+RoxygenNote: 7.3.2
+Depends: R (>= 4.0.0)
+Imports:
+    GenomicRanges,
+    IRanges,
+    Biostrings,
+    BSgenome,
+    GenomicFeatures,
+    httr,
+    jsonlite,
+    methods
+Suggests:
+    BSgenome.Mmusculus.UCSC.mm39,
+    BSgenome.Mmusculus.UCSC.mm10,
+    BSgenome.Hsapiens.UCSC.hg38,
+    EnsDb.Mmusculus.v79,
+    biomaRt,
+    pwalign,
+    BiocParallel,
+    testthat (>= 3.0.0),
+    knitr,
+    rmarkdown
+VignetteBuilder: knitr
+Config/testthat/edition: 3

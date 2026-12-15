@@ -207,7 +207,7 @@ fetch_uniprot_sequences <- function(uniprot_ids,
   unique_ids <- unique(uniprot_ids)
   if (verbose) message("Fetching ", length(unique_ids), " UniProt sequences...")
 
-  seqs <- setNames(character(length(unique_ids)), unique_ids)
+  seqs <- stats::setNames(character(length(unique_ids)), unique_ids)
   for (i in seq_along(unique_ids)) {
     if (verbose && i %% 50 == 0) {
       message("  ", i, "/", length(unique_ids), "...")

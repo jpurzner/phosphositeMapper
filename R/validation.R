@@ -41,8 +41,7 @@ NULL
 #' calculate_sequence_similarity("HRSRSRSPDIQAK", "HRSRSRAPDIQAK")
 #' }
 #'
-#' @importFrom Biostrings AAString pairwiseAlignment pattern subject
-#'   pid score
+#' @importFrom Biostrings AAString
 #' @export
 calculate_sequence_similarity <- function(translated,
                                           expected,
@@ -80,7 +79,7 @@ calculate_sequence_similarity <- function(translated,
 
   # Pairwise alignment
   tryCatch({
-    alignment <- Biostrings::pairwiseAlignment(
+    alignment <- .pwalign_fun("pairwiseAlignment")(
       pattern = Biostrings::AAString(translated),
       subject = Biostrings::AAString(expected),
       type = alignment_type,
@@ -89,8 +88,8 @@ calculate_sequence_similarity <- function(translated,
       gapExtension = 4
     )
 
-    aligned_pattern <- as.character(Biostrings::pattern(alignment))
-    aligned_subject <- as.character(Biostrings::subject(alignment))
+    aligned_pattern <- as.character(.pwalign_fun("pattern")(alignment))
+    aligned_subject <- as.character(.pwalign_fun("subject")(alignment))
 
     # Percent identity
     if (alignment_type == "local") {
@@ -112,7 +111,7 @@ calculate_sequence_similarity <- function(translated,
         percent_id <- 0
       }
     } else {
-      percent_id <- Biostrings::pid(alignment, type = "PID1") / 100
+      percent_id <- .pwalign_fun("pid")(alignment, type = "PID1") / 100
     }
 
     similarity_match <- percent_id >= min_identity
@@ -121,7 +120,7 @@ calculate_sequence_similarity <- function(translated,
       exact_match = FALSE,
       similarity_match = similarity_match,
       percent_identity = percent_id,
-      alignment_score = Biostrings::score(alignment),
+      alignment_score = .pwalign_fun("score")(alignment),
       aligned_pattern = aligned_pattern,
       aligned_subject = aligned_subject,
       alignment_error = NA_character_

@@ -12,7 +12,10 @@ test_that("classify_kinase_motif identifies CK2 motifs", {
 })
 
 test_that("classify_kinase_motif identifies PKA motifs", {
-  expect_equal(classify_kinase_motif("GPALKRSFEVEEI"), "PKA (R-R/K-x-S/T)")
+  # PKA needs R/K at -3 and -2 (Kemptide-like LRRAS)
+  expect_equal(classify_kinase_motif("GPARRASFEVEEI"), "PKA (R-R/K-x-S/T)")
+  # K at -2, R at -1, L at -3: only the -2 basophilic rule applies
+  expect_equal(classify_kinase_motif("GPALKRSFEVEEI"), "Basophilic (R/K-x-S/T)")
 })
 
 test_that("classify_kinase_motif identifies ATM/ATR motifs", {
@@ -35,7 +38,8 @@ test_that("score_kinase_motifs returns scores for all kinases", {
   expect_true(is.data.frame(result))
   expect_true("CDK" %in% result$kinase)
   expect_true("CK2" %in% result$kinase)
-  expect_equal(nrow(result), 8)
+  expect_equal(nrow(result), 7)
+  expect_setequal(result$kinase, c("CDK", "CK2", "PKA", "CK1", "GSK3", "Aurora", "ATM"))
   # CDK should score highest for S-P motif
   expect_true(result$score[result$kinase == "CDK"] > result$score[result$kinase == "CK2"])
 })

@@ -42,7 +42,7 @@ NULL
 #' Returns \code{NULL} if either sequence is \code{NA} or empty.
 #'
 #' @details
-#' Uses \code{Biostrings::pairwiseAlignment()} with global alignment
+#' Uses \code{pwalign::pairwiseAlignment()} (or Biostrings on older Bioconductor) with global alignment
 #' (Needleman-Wunsch). The resulting residue map can be filtered to
 #' find the subject-species position corresponding to any query-species
 #' position:
@@ -65,8 +65,7 @@ NULL
 #' aln$residue_map[aln$residue_map$query_pos == 200, ]
 #' }
 #'
-#' @importFrom Biostrings AAString pairwiseAlignment alignedPattern
-#'   alignedSubject score
+#' @importFrom Biostrings AAString
 #' @export
 map_ortholog_residues <- function(query_seq,
                                   subject_seq,
@@ -82,7 +81,7 @@ map_ortholog_residues <- function(query_seq,
   query_aa <- Biostrings::AAString(query_seq)
   subject_aa <- Biostrings::AAString(subject_seq)
 
-  aln <- Biostrings::pairwiseAlignment(
+  aln <- .pwalign_fun("pairwiseAlignment")(
     query_aa, subject_aa,
     substitutionMatrix = substitution_matrix,
     type = "global",
@@ -91,8 +90,8 @@ map_ortholog_residues <- function(query_seq,
   )
 
   # Extract aligned sequences
-  aln_query <- as.character(Biostrings::alignedPattern(aln))
-  aln_subject <- as.character(Biostrings::alignedSubject(aln))
+  aln_query <- as.character(.pwalign_fun("alignedPattern")(aln))
+  aln_subject <- as.character(.pwalign_fun("alignedSubject")(aln))
   chars_q <- strsplit(aln_query, "")[[1]]
   chars_s <- strsplit(aln_subject, "")[[1]]
 
@@ -133,7 +132,7 @@ map_ortholog_residues <- function(query_seq,
     pct_identity = pct_identity,
     query_len = nchar(query_seq),
     subject_len = nchar(subject_seq),
-    score = Biostrings::score(aln)
+    score = .pwalign_fun("score")(aln)
   )
 }
 

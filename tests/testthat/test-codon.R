@@ -153,3 +153,25 @@ test_that("transcript_codon_positions uses the first-segment phase", {
   expect_equal(unname(cp[1, ]), c(102L, 103L, 104L))
   expect_equal(attr(cp, "strand"), "+")
 })
+
+test_that("cds_by_transcript builds transcript-ordered CDS from GTF records", {
+  gtf <- GenomicRanges::GRanges(
+    "chrT",
+    IRanges::IRanges(c(481, 991, 101, 201, 301, 50), c(500, 1000, 110, 220, 330, 60)),
+    strand = c("-", "-", "+", "+", "+", "+"),
+    type = c("CDS", "CDS", "CDS", "CDS", "CDS", "exon"),
+    transcript_id = c("txD.2", "txD.2", "txA.1", "txA.1", "txA.1", "txA.1"),
+    gene_id = c("G2.1", "G2.1", "G1.3", "G1.3", "G1.3", "G1.3"),
+    phase = c(2L, 0L, 0L, 2L, 1L, NA)
+  )
+  cds <- cds_by_transcript(gtf)
+  expect_setequal(names(cds), c("txA", "txD"))
+  expect_equal(S4Vectors::mcols(cds)$gene_id[names(cds) == "txD"], "G2")
+  d <- cds[["txD"]]
+  expect_equal(GenomicRanges::start(d), c(991L, 481L))   # 5' exon first
+  expect_equal(d$exon_rank, 1:2)
+  expect_equal(d$cds_phase[1], 0L)
+  expect_equal(length(cds[["txA"]]), 3L)                  # exon row dropped
+  cp <- transcript_codon_positions("txD", 4, cds)
+  expect_equal(unname(cp[1, ]), c(991L, 500L, 499L))
+})

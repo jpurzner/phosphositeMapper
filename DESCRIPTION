@@ -1,35 +1,44 @@
 Package: phosphositeMapper
-Title: Map Phosphosites to Genomic Coordinates and Analyze Isoform-Dependent Motifs
-Version: 0.1.0
+Title: Map Phosphosites to Genomic and Transcript Coordinates
+Version: 0.2.0
 Authors@R: person("James", "Purzner", email = "jpurzner@gmail.com", role = c("aut", "cre"))
-Description: Tools for mapping protein phosphorylation sites to genomic coordinates,
-    validating mappings via sequence alignment, classifying kinase recognition motifs,
-    and analyzing how alternative transcript isoforms affect phosphosite motifs and
-    kinase specificity. Supports mouse (mm10/mm39) and human (hg38) genomes.
+Description: Tools for mapping protein phosphorylation sites to exact genomic
+    codon coordinates (phase-aware, including codons split by an intron),
+    rescuing sites the EBI Proteins API cannot place by searching sequence
+    windows in annotated translations, listing every transcript isoform
+    that encodes a site with its residue number in that isoform,
+    validating mappings by back-translation, classifying kinase recognition
+    motifs, and mapping residues between orthologs. Supports any build with
+    a BSgenome and a GTF, TxDb or EnsDb annotation (tested on mouse mm39
+    and mm10, human hg38).
 License: MIT + file LICENSE
 Encoding: UTF-8
 Roxygen: list(markdown = TRUE)
-RoxygenNote: 7.3.2
+RoxygenNote: 7.3.3
 Depends: R (>= 4.0.0)
 Imports:
-    GenomicRanges,
-    IRanges,
+    AnnotationDbi,
+    AnnotationFilter,
     Biostrings,
-    BSgenome,
+    ensembldb,
+    GenomeInfoDb,
     GenomicFeatures,
+    GenomicRanges,
     httr,
+    IRanges,
     jsonlite,
-    methods
+    methods,
+    S4Vectors,
+    stats
 Suggests:
-    BSgenome.Mmusculus.UCSC.mm39,
-    BSgenome.Mmusculus.UCSC.mm10,
+    AnnotationHub,
+    BSgenome,
     BSgenome.Hsapiens.UCSC.hg38,
+    BSgenome.Mmusculus.UCSC.mm10,
+    BSgenome.Mmusculus.UCSC.mm39,
     EnsDb.Mmusculus.v79,
-    biomaRt,
     pwalign,
-    BiocParallel,
+    rtracklayer,
     testthat (>= 3.0.0),
-    knitr,
-    rmarkdown
-VignetteBuilder: knitr
+    txdbmaker
 Config/testthat/edition: 3

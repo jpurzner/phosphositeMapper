@@ -1,8 +1,11 @@
 test_that("find_peptide_in_sequence finds exact match", {
   protein <- "MSTARTQGWRETSPTRGEPENDQRSTOP"
+  # Peptide starts at residue 7, so its centre (the S) is residue 13
   result <- find_peptide_in_sequence(protein, "QGWRETSPTRGEP", 10)
   expect_true(result$found)
-  expect_equal(result$phosphosite_pos, 10)
+  expect_equal(result$peptide_start, 7)
+  expect_equal(result$phosphosite_pos, 13)
+  expect_equal(substr(protein, 13, 13), "S")
 })
 
 test_that("find_peptide_in_sequence handles missing peptide", {

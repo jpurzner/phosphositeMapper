@@ -7,9 +7,6 @@
 #' @name uniprot
 NULL
 
-# Null-coalescing operator (internal)
-`%||%` <- function(x, alt) if (is.null(x)) alt else x
-
 
 #' Resolve a UniProt accession to its current primary accession
 #'
@@ -210,7 +207,7 @@ fetch_uniprot_sequences <- function(uniprot_ids,
   unique_ids <- unique(uniprot_ids)
   if (verbose) message("Fetching ", length(unique_ids), " UniProt sequences...")
 
-  seqs <- setNames(character(length(unique_ids)), unique_ids)
+  seqs <- stats::setNames(character(length(unique_ids)), unique_ids)
   for (i in seq_along(unique_ids)) {
     if (verbose && i %% 50 == 0) {
       message("  ", i, "/", length(unique_ids), "...")
@@ -345,9 +342,24 @@ find_peptide_in_sequence <- function(protein_sequence,
 
 #' Query EBI Proteins API for genomic coordinates
 #'
-#' Retrieves genomic coordinates (chromosome, strand, exon boundaries)
-#' for a protein from the EBI Proteins API. Returns CDS exon mappings
-#' that relate protein positions to genomic positions.
+#' Retrieves genomic coordinates (chromosome, strand, CDS exon
+#' boundaries) for a protein from the EBI Proteins API
+#' (\code{/proteins/api/coordinates/{accession}}).
+#'
+#' @details
+#' Coordinates are on the assembly EBI currently uses (GRCm39 for mouse,
+#' GRCh38 for human); check \code{assembly} before overlapping them with
+#' annotation on another build. The API returns an empty result for many
+#' current accessions and for every non-canonical isoform (\code{-n})
+#' accession; use \code{\link{rescue_by_gencode_window}} for those.
+#' When the protein maps to several Ensembl transcripts, the first
+#' \code{gnCoordinate} record whose CDS encodes a protein of the same
+#' length as the UniProt sequence is used (else the first record); all
+#' records are kept in \code{all_records}. If no record matches,
+#' \code{record_matches_sequence} is \code{FALSE}: the Ensembl transcript
+#' encodes a different isoform, UniProt residue numbers do not apply to
+#' it, and codons placed from it are often wrong. Place those sites with
+#' \code{\link{rescue_by_gencode_window}} instead.
 #'
 #' @param uniprot_id Character. UniProt accession.
 #' @param timeout Numeric. HTTP timeout in seconds. Default \code{30}.
@@ -362,19 +374,43 @@ find_peptide_in_sequence <- function(protein_sequence,
 #'   \item{ensembl_gene_id}{Ensembl gene ID.}
 #'   \item{ensembl_transcript_id}{Ensembl transcript ID.}
 #'   \item{ensembl_translation_id}{Ensembl translation ID.}
-#'   \item{exons}{Data frame of exon coordinates with columns:
-#'     \code{protein_start}, \code{protein_end}, \code{genome_start},
-#'     \code{genome_end}, \code{exon_id}.}
+#'   \item{exons}{Data frame of CDS exon coordinates in transcript order
+#'     with columns \code{protein_start}, \code{protein_end},
+#'     \code{genome_start}, \code{genome_end}, \code{exon_id}.}
+#'   \item{record_matches_sequence}{Logical. The chosen record's last
+#'     exon ends at the last residue of \code{sequence}.}
+#'   \item{all_records}{List of the same fields for every
+#'     \code{gnCoordinate} record.}
 #'   \item{error}{Error message or \code{NA}.}
 #' }
 #'
+#' @seealso \code{\link{parse_ebi_coordinates}} to parse a saved response.
+#'
 #' @importFrom httr GET add_headers timeout status_code content
-#' @importFrom jsonlite fromJSON
 #' @export
 query_ebi_coordinates <- function(uniprot_id, timeout = 30) {
   url <- paste0("https://www.ebi.ac.uk/proteins/api/coordinates/", uniprot_id)
+  resp <- tryCatch(
+    httr::GET(url, httr::add_headers(Accept = "application/json"),
+              httr::timeout(timeout)),
+    error = function(e) e
+  )
+  if (inherits(resp, "error")) {
+    out <- .empty_ebi_result()
+    out$error <- conditionMessage(resp)
+    return(out)
+  }
+  if (httr::status_code(resp) != 200) {
+    out <- .empty_ebi_result()
+    out$error <- paste("HTTP", httr::status_code(resp))
+    return(out)
+  }
+  parse_ebi_coordinates(httr::content(resp, as = "text", encoding = "UTF-8"))
+}
 
-  result <- list(
+
+.empty_ebi_result <- function() {
+  list(
     success = FALSE,
     sequence = NA_character_,
     chromosome = NA_character_,
@@ -384,132 +420,92 @@ query_ebi_coordinates <- function(uniprot_id, timeout = 30) {
     ensembl_transcript_id = NA_character_,
     ensembl_translation_id = NA_character_,
     exons = NULL,
+    record_matches_sequence = NA,
+    all_records = list(),
     error = NA_character_
   )
+}
 
-  tryCatch({
-    resp <- httr::GET(url, httr::add_headers(Accept = "application/json"),
-                      httr::timeout(timeout))
 
-    if (httr::status_code(resp) != 200) {
-      result$error <- paste("HTTP", httr::status_code(resp))
-      return(result)
-    }
-
-    data <- httr::content(resp, as = "text", encoding = "UTF-8")
-    parsed <- jsonlite::fromJSON(data, flatten = FALSE)
-
-    result$sequence <- parsed$sequence %||% NA_character_
-
-    gc <- parsed$gnCoordinate
-    if (is.null(gc)) {
+#' Parse an EBI Proteins API coordinates response
+#'
+#' Parses the JSON returned by the EBI Proteins coordinates endpoint (as
+#' text, or a path to a saved \code{.json} file) into the list returned
+#' by \code{\link{query_ebi_coordinates}}. Use it to work from cached
+#' responses without network access.
+#'
+#' @param json Character. JSON text, or the path to a file containing it.
+#'
+#' @return See \code{\link{query_ebi_coordinates}}.
+#'
+#' @importFrom jsonlite fromJSON
+#' @export
+parse_ebi_coordinates <- function(json) {
+  result <- .empty_ebi_result()
+  if (length(json) == 1 && !grepl("^\\s*[\\[{]", json) && file.exists(json)) {
+    json <- paste(readLines(json, warn = FALSE), collapse = "\n")
+  }
+  parsed <- tryCatch(jsonlite::fromJSON(json, simplifyVector = FALSE),
+                     error = function(e) e)
+  if (inherits(parsed, "error")) {
+    result$error <- paste("JSON parse error:", conditionMessage(parsed))
+    return(result)
+  }
+  if (is.list(parsed) && is.null(names(parsed))) {
+    # array form: take the first entry
+    if (length(parsed) == 0) {
       result$error <- "No genomic coordinates available"
       return(result)
     }
+    parsed <- parsed[[1]]
+  }
+  result$sequence <- parsed$sequence %||% NA_character_
 
-    # Normalize gnCoordinate (may be data.frame or list)
-    if (is.data.frame(gc)) {
-      if (nrow(gc) == 0) {
-        result$error <- "No genomic coordinates available"
-        return(result)
-      }
-      entry_gene <- gc$ensemblGeneId[1]
-      entry_tx <- gc$ensemblTranscriptId[1]
-      entry_tl <- gc$ensemblTranslationId[1]
-      gl <- gc$genomicLocation
-      if (is.data.frame(gl)) {
-        gl_row <- gl[1, ]
-        chrom <- gl_row$chromosome
-        rev_strand <- gl_row$reverseStrand
-        assembly <- gl_row$assemblyName
-        exons_raw <- gl_row$exon
-        if (is.list(exons_raw) && !is.data.frame(exons_raw)) {
-          exons_raw <- exons_raw[[1]]
-        }
-      } else {
-        gl_row <- gl[[1]]
-        chrom <- gl_row$chromosome
-        rev_strand <- gl_row$reverseStrand
-        assembly <- gl_row$assemblyName
-        exons_raw <- gl_row$exon
-      }
-    } else {
-      if (length(gc) == 0) {
-        result$error <- "No genomic coordinates available"
-        return(result)
-      }
-      entry_item <- gc[[1]]
-      entry_gene <- entry_item$ensemblGeneId
-      entry_tx <- entry_item$ensemblTranscriptId
-      entry_tl <- entry_item$ensemblTranslationId
-      gl_row <- entry_item$genomicLocation
-      chrom <- gl_row$chromosome
-      rev_strand <- gl_row$reverseStrand
-      assembly <- gl_row$assemblyName
-      exons_raw <- gl_row$exon
-    }
+  pos_of <- function(loc, which_end) {
+    v <- loc[[which_end]]
+    if (is.list(v)) v <- v$position
+    if (is.null(v)) NA_real_ else as.numeric(v)
+  }
 
-    result$ensembl_gene_id <- entry_gene %||% NA_character_
-    result$ensembl_transcript_id <- entry_tx %||% NA_character_
-    result$ensembl_translation_id <- entry_tl %||% NA_character_
-
-    if (is.null(chrom)) {
-      result$error <- "No genomic location in coordinates"
-      return(result)
-    }
-
-    result$chromosome <- paste0("chr", chrom)
-    result$strand <- if (isTRUE(rev_strand)) "-" else "+"
-    result$assembly <- assembly %||% NA_character_
-
-    # Parse exons
-    if (!is.null(exons_raw) && length(exons_raw) > 0) {
-      safe_pos <- function(loc, which_end) {
-        if (is.data.frame(loc)) {
-          val <- loc[[which_end]]
-          if (is.data.frame(val)) return(val$position[1])
-          if (is.list(val)) return(val[[1]]$position %||% val[[1]])
-          return(val[1])
-        }
-        val <- loc[[which_end]]
-        if (is.list(val)) return(val$position %||% val[[1]])
-        val
-      }
-
-      if (is.data.frame(exons_raw)) {
-        exon_list <- lapply(seq_len(nrow(exons_raw)), function(j) {
-          row_j <- exons_raw[j, ]
-          data.frame(
-            protein_start = safe_pos(row_j$proteinLocation, "begin"),
-            protein_end = safe_pos(row_j$proteinLocation, "end"),
-            genome_start = safe_pos(row_j$genomeLocation, "begin"),
-            genome_end = safe_pos(row_j$genomeLocation, "end"),
-            exon_id = row_j$id %||% NA_character_,
-            stringsAsFactors = FALSE
-          )
-        })
-        result$exons <- do.call(rbind, exon_list)
-      } else {
-        exon_list <- lapply(exons_raw, function(ex) {
-          data.frame(
-            protein_start = safe_pos(ex$proteinLocation, "begin"),
-            protein_end = safe_pos(ex$proteinLocation, "end"),
-            genome_start = safe_pos(ex$genomeLocation, "begin"),
-            genome_end = safe_pos(ex$genomeLocation, "end"),
-            exon_id = ex$id %||% NA_character_,
-            stringsAsFactors = FALSE
-          )
-        })
-        result$exons <- do.call(rbind, exon_list)
-      }
-    }
-
-    result$success <- TRUE
-
-  }, error = function(e) {
-    result$error <<- e$message
+  records <- lapply(parsed$gnCoordinate %||% list(), function(gc) {
+    gl <- gc$genomicLocation
+    if (is.null(gl) || is.null(gl$chromosome)) return(NULL)
+    ex <- gl$exon %||% list()
+    exons <- if (length(ex)) {
+      do.call(rbind, lapply(ex, function(e) data.frame(
+        protein_start = pos_of(e$proteinLocation, "begin"),
+        protein_end = pos_of(e$proteinLocation, "end"),
+        genome_start = pos_of(e$genomeLocation, "begin"),
+        genome_end = pos_of(e$genomeLocation, "end"),
+        exon_id = e$id %||% NA_character_,
+        stringsAsFactors = FALSE)))
+    } else NULL
+    list(
+      chromosome = paste0("chr", gl$chromosome),
+      strand = if (isTRUE(gl$reverseStrand)) "-" else "+",
+      assembly = gl$assemblyName %||% NA_character_,
+      ensembl_gene_id = gc$ensemblGeneId %||% NA_character_,
+      ensembl_transcript_id = gc$ensemblTranscriptId %||% NA_character_,
+      ensembl_translation_id = gc$ensemblTranslationId %||% NA_character_,
+      exons = exons
+    )
   })
-
+  records <- Filter(Negate(is.null), records)
+  if (length(records) == 0) {
+    result$error <- "No genomic coordinates available"
+    return(result)
+  }
+  seq_len_aa <- if (is.na(result$sequence)) NA_integer_ else nchar(result$sequence)
+  matches <- vapply(records, function(r) {
+    if (is.null(r$exons) || is.na(seq_len_aa)) return(FALSE)
+    isTRUE(max(r$exons$protein_end, na.rm = TRUE) == seq_len_aa)
+  }, logical(1))
+  pick <- if (any(matches)) which(matches)[1] else 1L
+  chosen <- records[[pick]]
+  result[names(chosen)] <- chosen
+  result$record_matches_sequence <- if (is.na(seq_len_aa)) NA else matches[pick]
+  result$all_records <- records
+  result$success <- TRUE
   result
 }
 
@@ -517,81 +513,127 @@ query_ebi_coordinates <- function(uniprot_id, timeout = 30) {
 #' Map a protein position to genomic coordinates
 #'
 #' Given a protein position and EBI coordinate data (from
-#' \code{\link{query_ebi_coordinates}}), calculates the corresponding
-#' genomic coordinates by interpolating within CDS exons.
+#' \code{\link{query_ebi_coordinates}}), returns the genomic coordinates
+#' of the codon (or of a run of residues). The calculation walks the CDS
+#' nucleotides in transcript order (see
+#' \code{\link{codon_genomic_positions}}), so it is exact for exons that
+#' start part-way through a codon and for codons split across a
+#' junction.
 #'
-#' @param protein_pos Integer. Amino acid position in the protein.
-#' @param ebi_coords List. Output from \code{\link{query_ebi_coordinates}}.
-#' @param region_length Integer. Number of amino acids to map.
-#'   Default \code{1} (single codon).
-#' @param protein_start Integer. Start AA position for the region.
-#'   Defaults to \code{protein_pos}.
+#' @section Changed in 0.2.0:
+#' Versions before 0.2.0 interpolated within each exon
+#' (\code{exon_genome_start + 3 * (pos - exon_protein_start)}), which
+#' ignores codon phase. On a real dataset (2,118 rescued mouse
+#' phosphosites) only 48\% of the resulting codons translated to the
+#' expected residue. Results from earlier versions should be
+#' regenerated.
 #'
-#' @return A list with \code{chromosome}, \code{strand}, \code{segments}
-#'   (data frame of genomic start/end/exon), \code{ensembl_transcript_id},
-#'   \code{ensembl_translation_id}, \code{ensembl_gene_id},
-#'   \code{assembly}. Returns \code{NULL} if the position is not
-#'   mappable.
+#' @param protein_pos Integer. Amino acid position of the site of
+#'   interest (for example the phosphosite).
+#' @param ebi_coords List. Output from \code{\link{query_ebi_coordinates}}
+#'   or \code{\link{parse_ebi_coordinates}}.
+#' @param region_length Integer. Number of residues to map, starting at
+#'   \code{protein_start}. Default \code{1} (single codon).
+#' @param protein_start Integer. First residue of the region. Defaults to
+#'   \code{protein_pos}.
+#' @param first_phase Integer 0-2. Nucleotides of an incomplete first
+#'   codon at the 5' end of the CDS; EBI does not report this, so the
+#'   default is 0. \code{phase_consistent} in the result reports whether
+#'   the EBI exon boundaries agree with the value used.
+#'
+#' @return \code{NULL} if the region is not in the CDS. Otherwise a list:
+#' \describe{
+#'   \item{chromosome, strand, assembly}{As in \code{ebi_coords}.}
+#'   \item{segments}{Data frame with one row per exon piece of the
+#'     region: \code{start}, \code{end}, \code{exon_id},
+#'     \code{exon_rank} (CDS exon rank, 5' to 3'), \code{cds_nt_start},
+#'     \code{cds_nt_end}.}
+#'   \item{codon_nt_pos}{Integer vector of the 3 genomic positions of the
+#'     \code{protein_pos} codon in transcript order (\code{NA} if
+#'     \code{protein_pos} is outside the CDS).}
+#'   \item{codon_split}{Logical; the \code{protein_pos} codon spans an
+#'     exon junction.}
+#'   \item{sequence_consistent}{Logical; copied from
+#'     \code{ebi_coords$record_matches_sequence}. \code{FALSE} means
+#'     the EBI transcript encodes a protein of another length than the
+#'     UniProt sequence, so the residue number may point at the wrong
+#'     codon; use \code{\link{rescue_by_gencode_window}} for such sites.}
+#'   \item{phase_consistent}{Logical; every EBI exon's
+#'     \code{protein_start} matches the residue implied by the cumulative
+#'     CDS length. \code{FALSE} suggests a 5' partial codon or a
+#'     non-CDS exon in the record; treat the result with caution.}
+#'   \item{ensembl_transcript_id, ensembl_translation_id, ensembl_gene_id}{IDs.}
+#' }
 #'
 #' @export
 map_protein_pos_to_genome <- function(protein_pos,
                                       ebi_coords,
                                       region_length = 1,
-                                      protein_start = protein_pos) {
+                                      protein_start = protein_pos,
+                                      first_phase = 0L) {
 
-  if (!ebi_coords$success || is.null(ebi_coords$exons)) return(NULL)
+  if (!isTRUE(ebi_coords$success) || is.null(ebi_coords$exons)) return(NULL)
 
   exons <- ebi_coords$exons
-  exons <- exons[!is.na(exons$protein_start) & !is.na(exons$protein_end) &
-                   !is.na(exons$genome_start) & !is.na(exons$genome_end), ,
+  exons <- exons[!is.na(exons$genome_start) & !is.na(exons$genome_end), ,
                  drop = FALSE]
   if (nrow(exons) == 0) return(NULL)
 
   strand <- ebi_coords$strand
   protein_end <- protein_start + region_length - 1
 
-  # Find overlapping exons
-  overlapping <- exons[exons$protein_start <= protein_end &
-                         exons$protein_end >= protein_start, , drop = FALSE]
-  if (nrow(overlapping) == 0) return(NULL)
+  segs <- residue_range_segments(protein_start, protein_end,
+                                 exons$genome_start, exons$genome_end,
+                                 strand = strand, first_phase = first_phase,
+                                 exon_id = exons$exon_id)
+  if (nrow(segs) == 0) return(NULL)
 
-  # Compute genomic coordinates for each overlapping segment
-  segments <- lapply(seq_len(nrow(overlapping)), function(i) {
-    ex <- overlapping[i, ]
-    clip_prot_start <- max(protein_start, ex$protein_start)
-    clip_prot_end <- min(protein_end, ex$protein_end)
-
-    offset_start <- clip_prot_start - ex$protein_start
-    offset_end <- clip_prot_end - ex$protein_start
-
-    exon_genome_min <- min(ex$genome_start, ex$genome_end)
-    exon_genome_max <- max(ex$genome_start, ex$genome_end)
-
-    if (strand == "+") {
-      seg_start <- exon_genome_min + (offset_start * 3)
-      seg_end <- exon_genome_min + ((offset_end + 1) * 3) - 1
-    } else {
-      seg_end <- exon_genome_max - (offset_start * 3)
-      seg_start <- exon_genome_max - ((offset_end + 1) * 3) + 1
-    }
-
-    data.frame(start = seg_start, end = seg_end,
-               exon_id = ex$exon_id, exon_rank = i,
-               stringsAsFactors = FALSE)
-  })
-
-  segments_df <- do.call(rbind, segments)
-  segments_df <- segments_df[!is.na(segments_df$start) &
-                               !is.na(segments_df$end), , drop = FALSE]
-  if (nrow(segments_df) == 0) return(NULL)
+  codon <- codon_genomic_positions(protein_pos, exons$genome_start,
+                                   exons$genome_end, strand = strand,
+                                   first_phase = first_phase)[1, ]
+  codon_split <- if (anyNA(codon)) NA else abs(codon[3] - codon[1]) != 2
 
   list(
     chromosome = ebi_coords$chromosome,
     strand = strand,
-    segments = segments_df,
+    segments = segs,
+    codon_nt_pos = unname(codon),
+    codon_split = unname(codon_split),
+    sequence_consistent = ebi_coords$record_matches_sequence %||% NA,
+    phase_consistent = ebi_phase_consistent(ebi_coords, first_phase),
     ensembl_transcript_id = ebi_coords$ensembl_transcript_id,
     ensembl_translation_id = ebi_coords$ensembl_translation_id,
     ensembl_gene_id = ebi_coords$ensembl_gene_id,
     assembly = ebi_coords$assembly
   )
+}
+
+
+#' Check EBI exon boundaries against the cumulative CDS length
+#'
+#' Each EBI exon reports the residue range it encodes. With a correct
+#' first phase, the residue containing the first nucleotide of every
+#' exon equals that exon's \code{protein_start}. A mismatch means the
+#' record has a partial first codon or a non-coding exon, and codon
+#' positions from it may be shifted.
+#'
+#' @param ebi_coords List from \code{\link{query_ebi_coordinates}}.
+#' @param first_phase Integer 0-2. Default 0.
+#'
+#' @return Logical (\code{NA} if the record has no usable exons).
+#'
+#' @export
+ebi_phase_consistent <- function(ebi_coords, first_phase = 0L) {
+  ex <- ebi_coords$exons
+  if (is.null(ex) || nrow(ex) == 0) return(NA)
+  ex <- ex[!is.na(ex$genome_start) & !is.na(ex$genome_end) &
+             !is.na(ex$protein_start), , drop = FALSE]
+  if (nrow(ex) == 0) return(NA)
+  lay <- .cds_layout(ex$genome_start, ex$genome_end, ebi_coords$strand)
+  # protein_start in transcript order (layout reorders; reorder ex to match)
+  lo <- pmin(ex$genome_start, ex$genome_end)
+  hi <- pmax(ex$genome_start, ex$genome_end)
+  o <- if (identical(ebi_coords$strand, "-")) order(-hi) else order(lo)
+  implied <- (lay$cum_start - 1L - first_phase) %/% 3L + 1L
+  all(implied == ex$protein_start[o])
 }

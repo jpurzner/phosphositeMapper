@@ -26,7 +26,16 @@ NULL
 #' @param genome_configs Optional named list of genome configuration
 #'   lists. Each entry must contain \code{bsgenome_pkg}, \code{ensdb_pkg},
 #'   and \code{genome_name}. When \code{NULL} (default), the built-in
-#'   mouse configurations are used.
+#'   configurations are used (see \code{\link{get_available_genomes}}).
+#' @param edb Optional \code{EnsDb} object. Use this for any build whose
+#'   annotation is not an installable package, including mm39: get one
+#'   from AnnotationHub (\code{AnnotationHub::query(ah, c("EnsDb",
+#'   "Mus musculus"))}) or build one from a GTF with
+#'   \code{ensembldb::ensDbFromGtf()} and \code{ensembldb::EnsDb()}.
+#'   Must be on the same build as \code{genome}. Overrides the
+#'   configuration's \code{ensdb_pkg}.
+#' @param genome Optional \code{BSgenome} object. Overrides the
+#'   configuration's \code{bsgenome_pkg}.
 #'
 #' @return A list with components:
 #' \describe{
@@ -67,6 +76,11 @@ NULL
 #'   genome_version = "mm10"
 #' )
 #'
+#' # mm39 with an EnsDb from AnnotationHub (Ensembl 109+ is GRCm39)
+#' ah <- AnnotationHub::AnnotationHub()
+#' edb <- ah[[names(AnnotationHub::query(ah, c("EnsDb", "Mus musculus", "109")))[1]]]
+#' result <- mapProteinToGenomic("Q9WV60", 15, genome_version = "mm39", edb = edb)
+#'
 #' # Using an Ensembl protein ID directly
 #' result <- mapProteinToGenomic(
 #'   "ENSMUSP00000025207", 15,
@@ -75,11 +89,10 @@ NULL
 #' )
 #' }
 #'
-#' @importFrom GenomicRanges GRanges seqlevels seqlevels<- genome<-
+#' @importFrom GenomicRanges GRanges
 #' @importFrom IRanges IRanges
 #' @importFrom Biostrings DNAString translate getSeq
 #' @importFrom ensembldb cdsBy proteinToGenome proteins
-#'   ProteinIdFilter UniprotFilter
 #' @importFrom methods is
 #' @export
 mapProteinToGenomic <- function(protein_id,
@@ -87,7 +100,9 @@ mapProteinToGenomic <- function(protein_id,
                                 peptide_sequence = NULL,
                                 use_uniprot = TRUE,
                                 genome_version = "mm10",
-                                genome_configs = NULL) {
+                                genome_configs = NULL,
+                                edb = NULL,
+                                genome = NULL) {
 
 
   # Default genome configurations
@@ -103,27 +118,26 @@ mapProteinToGenomic <- function(protein_id,
 
   config <- genome_configs[[genome_version]]
 
-  # Load required packages
-  required_packages <- c("GenomicRanges", "Biostrings",
-                         config$bsgenome_pkg, config$ensdb_pkg)
-
-  for (pkg in required_packages) {
-    if (!requireNamespace(pkg, quietly = TRUE)) {
-      stop("Package '", pkg, "' is required but not installed.\n",
-           "Install with: BiocManager::install('", pkg, "')")
+  # Resolve genome and annotation objects (supplied objects win)
+  if (is.null(genome)) {
+    genome <- .load_pkg_object(config$bsgenome_pkg)
+  }
+  annotation_label <- if (is.null(edb)) config$ensdb_pkg else "user-supplied EnsDb"
+  if (is.null(edb)) {
+    if (is.null(config$ensdb_pkg) || is.na(config$ensdb_pkg)) {
+      stop("No installable EnsDb package for '", genome_version, "'. ",
+           "Pass edb = an EnsDb on this build (AnnotationHub or ",
+           "ensembldb::ensDbFromGtf()); see ?mapProteinToGenomic.")
     }
+    edb <- .load_pkg_object(config$ensdb_pkg)
   }
 
-  # Get genome and annotation objects
-  genome <- get(config$bsgenome_pkg, envir = asNamespace(config$bsgenome_pkg))
-  edb <- get(config$ensdb_pkg, envir = asNamespace(config$ensdb_pkg))
-
-  message("Using genome: ", config$genome_name, " (", config$bsgenome_pkg, ")")
-  message("Using annotations: ", config$ensdb_pkg)
+  message("Using genome: ", config$genome_name)
+  message("Using annotations: ", annotation_label)
 
   # Step 1: Resolve UniProt to Ensembl protein ID if needed
   if (use_uniprot) {
-    prot_info <- ensembldb::proteins(edb, filter = ensembldb::UniprotFilter(protein_id))
+    prot_info <- ensembldb::proteins(edb, filter = AnnotationFilter::UniprotFilter(protein_id))
     if (nrow(prot_info) == 0) {
       message("UniProt ID not found in annotation database: ", protein_id)
       return(NULL)
@@ -136,7 +150,7 @@ mapProteinToGenomic <- function(protein_id,
   message("Fetching CDS for protein: ", protein_id_resolved)
   cds_grl <- ensembldb::cdsBy(
     edb, by = "tx",
-    filter = ensembldb::ProteinIdFilter(protein_id_resolved)
+    filter = AnnotationFilter::ProteinIdFilter(protein_id_resolved)
   )
   if (length(cds_grl) == 0) {
     message("No CDS found for: ", protein_id_resolved)
@@ -146,7 +160,7 @@ mapProteinToGenomic <- function(protein_id,
 
   # Step 2: Validate protein sequence length
   prot_seq <- ensembldb::proteins(
-    edb, filter = ensembldb::ProteinIdFilter(protein_id_resolved)
+    edb, filter = AnnotationFilter::ProteinIdFilter(protein_id_resolved)
   )$protein_sequence
   if (nchar(prot_seq) < phosphosite) {
     message("Phosphosite position (", phosphosite,
@@ -190,14 +204,9 @@ mapProteinToGenomic <- function(protein_id,
     return(NULL)
   })
 
-  # Step 6: Harmonize chromosome naming
-  if (!all(grepl("^chr", GenomicRanges::seqlevels(gr)))) {
-    GenomicRanges::seqlevels(gr) <- paste0("chr", GenomicRanges::seqlevels(gr))
-    GenomicRanges::seqlevels(center_gr) <- paste0("chr", GenomicRanges::seqlevels(center_gr))
-  }
-
-  GenomicRanges::genome(gr) <- config$genome_name
-  GenomicRanges::genome(center_gr) <- config$genome_name
+  # Step 6: Harmonize chromosome naming with the genome (Ensembl "1" -> UCSC "chr1")
+  gr <- .match_seqlevels_style(gr, genome)
+  if (!is.null(center_gr)) center_gr <- .match_seqlevels_style(center_gr, genome)
 
   # Step 7: Extract DNA sequence and translate
   dna_seq <- Biostrings::getSeq(genome, gr)
@@ -225,7 +234,7 @@ mapProteinToGenomic <- function(protein_id,
     codon_sequence = codon_seq,
     translated_sequence = translated_aa,
     genome_version = config$genome_name,
-    annotation_version = config$ensdb_pkg
+    annotation_version = annotation_label
   )
 }
 
@@ -258,7 +267,9 @@ get_available_genomes <- function(genome_configs = NULL) {
     cat("  ", version, ": ", desc, "\n")
 
     bsg_installed <- requireNamespace(config$bsgenome_pkg, quietly = TRUE)
-    ensdb_installed <- requireNamespace(config$ensdb_pkg, quietly = TRUE)
+    ensdb_needs_edb <- is.null(config$ensdb_pkg) || is.na(config$ensdb_pkg)
+    ensdb_installed <- ensdb_needs_edb ||
+      requireNamespace(config$ensdb_pkg, quietly = TRUE)
 
     if (!bsg_installed) {
       cat("    [MISSING] ", config$bsgenome_pkg, "\n")
@@ -267,6 +278,9 @@ get_available_genomes <- function(genome_configs = NULL) {
     if (!ensdb_installed) {
       cat("    [MISSING] ", config$ensdb_pkg, "\n")
       cat("    Install: BiocManager::install('", config$ensdb_pkg, "')\n", sep = "")
+    }
+    if (ensdb_needs_edb) {
+      cat("    [NOTE] pass edb = an EnsDb object for this build\n")
     }
     if (bsg_installed && ensdb_installed) {
       cat("    [OK] All packages installed\n")
@@ -289,9 +303,10 @@ get_available_genomes <- function(genome_configs = NULL) {
     ),
     "mm39" = list(
       bsgenome_pkg = "BSgenome.Mmusculus.UCSC.mm39",
-      ensdb_pkg = "EnsDb.Mmusculus.v109",
+      ensdb_pkg = NA_character_,
       genome_name = "mm39",
-      description = "Mouse genome mm39/GRCm39 with Ensembl v109 annotations"
+      description = paste("Mouse genome mm39/GRCm39; no EnsDb package exists,",
+                          "pass edb = (AnnotationHub or ensembldb::ensDbFromGtf)")
     ),
     "hg38" = list(
       bsgenome_pkg = "BSgenome.Hsapiens.UCSC.hg38",
@@ -308,5 +323,29 @@ get_available_genomes <- function(genome_configs = NULL) {
   )
 }
 
-# Null-coalescing operator (internal utility)
-`%||%` <- function(x, alt) if (is.null(x)) alt else x
+
+
+# Internal: load the main object of an annotation/genome package
+.load_pkg_object <- function(pkg) {
+  if (!requireNamespace(pkg, quietly = TRUE)) {
+    stop("Package '", pkg, "' is required but not installed.\n",
+         "Install with: BiocManager::install('", pkg, "')")
+  }
+  get(pkg, envir = asNamespace(pkg))
+}
+
+
+# Internal: give gr the seqlevels style of genome (e.g. Ensembl -> UCSC)
+.match_seqlevels_style <- function(gr, genome) {
+  target <- tryCatch(GenomeInfoDb::seqlevelsStyle(genome)[1], error = function(e) NA)
+  if (is.na(target)) return(gr)
+  tryCatch({
+    GenomeInfoDb::seqlevelsStyle(gr) <- target
+    gr
+  }, error = function(e) {
+    if (!all(grepl("^chr", GenomeInfoDb::seqlevels(gr)))) {
+      GenomeInfoDb::seqlevels(gr) <- paste0("chr", GenomeInfoDb::seqlevels(gr))
+    }
+    gr
+  })
+}
